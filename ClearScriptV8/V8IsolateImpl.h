@@ -699,6 +699,7 @@ private:
     std::atomic<uint32_t> m_CpuProfileSampleInterval;
     size_t m_StackWatchLevel;
     size_t* m_pStackLimit;
+    uintptr_t m_DefaultStackLimit;
     SimpleMutex m_TerminateExecutionMutex;
     bool m_IsExecutionTerminating;
     ExecutionScope* m_pExecutionScope;

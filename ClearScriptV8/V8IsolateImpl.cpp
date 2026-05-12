@@ -3,6 +3,15 @@
 
 #include "ClearScriptV8Native.h"
 
+#if defined(_MSC_VER)
+    #if !defined(NOMINMAX)
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+#else
+    #include <pthread.h>
+#endif
+
 //-----------------------------------------------------------------------------
 // V8Platform
 //-----------------------------------------------------------------------------
@@ -471,6 +480,43 @@ static const int s_ContextGroupId = 1;
 static const size_t s_StackBreathingRoom = static_cast<size_t>(16 * 1024);
 static size_t* const s_pMinStackLimit = reinterpret_cast<size_t*>(sizeof(size_t));
 
+static uintptr_t GetDefaultStackLimit()
+{
+#if defined(_MSC_VER)
+
+    ULONG_PTR lowLimit = 0;
+    ULONG_PTR highLimit = 0;
+    ::GetCurrentThreadStackLimits(&lowLimit, &highLimit);
+    return (lowLimit != 0) ? static_cast<uintptr_t>(lowLimit) : 0;
+
+#elif defined(__APPLE__)
+
+    auto pAddr = pthread_get_stackaddr_np(pthread_self());
+    auto size = pthread_get_stacksize_np(pthread_self());
+    return (pAddr != nullptr && size > 0)
+        ? reinterpret_cast<uintptr_t>(pAddr) - size
+        : 0;
+
+#else
+
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) != 0)
+    {
+        return 0;
+    }
+
+    void* pBase = nullptr;
+    size_t size = 0;
+    auto result = pthread_attr_getstack(&attr, &pBase, &size);
+    pthread_attr_destroy(&attr);
+
+    return (result == 0 && pBase != nullptr)
+        ? reinterpret_cast<uintptr_t>(pBase)
+        : 0;
+
+#endif
+}
+
 //-----------------------------------------------------------------------------
 
 V8IsolateImpl::V8IsolateImpl(const StdString& name, const v8::ResourceConstraints* pConstraints, const Options& options):
@@ -489,6 +535,7 @@ V8IsolateImpl::V8IsolateImpl(const StdString& name, const v8::ResourceConstraint
     m_CpuProfileSampleInterval(1000U),
     m_StackWatchLevel(0),
     m_pStackLimit(nullptr),
+    m_DefaultStackLimit(0),
     m_IsExecutionTerminating(false),
     m_pExecutionScope(nullptr),
     m_pDocumentInfo(nullptr),
@@ -1919,6 +1966,10 @@ V8IsolateImpl::ExecutionScope* V8IsolateImpl::EnterExecutionScope(ExecutionScope
         size_t maxStackUsage = m_MaxStackUsage;
         if (maxStackUsage > 0)
         {
+            // cache the default stack limit for this thread; used to restore V8 state on scope exit
+            m_DefaultStackLimit = GetDefaultStackLimit();
+            _ASSERTE(m_DefaultStackLimit != 0);
+
             // yes; ensure minimum breathing room
             maxStackUsage = std::max(maxStackUsage, s_StackBreathingRoom);
 
@@ -1926,8 +1977,11 @@ V8IsolateImpl::ExecutionScope* V8IsolateImpl::EnterExecutionScope(ExecutionScope
             size_t* pStackLimit = pStackMarker - (maxStackUsage / sizeof(size_t));
             if ((pStackLimit < s_pMinStackLimit) || (pStackLimit > pStackMarker))
             {
-                // underflow; use minimum non-null stack address
-                pStackLimit = s_pMinStackLimit;
+                // underflow; use the real stack bottom as the limit instead of s_pMinStackLimit,
+                // because V8 derives stack_size_ from the value passed to SetStackLimit and a
+                // near-zero sentinel would corrupt it (unlikely: requires maxStackUsage near the
+                // full address space to underflow past the real stack bottom)
+                pStackLimit = reinterpret_cast<size_t*>(m_DefaultStackLimit ? m_DefaultStackLimit : reinterpret_cast<uintptr_t>(s_pMinStackLimit));
             }
             else
             {
@@ -1982,11 +2036,10 @@ void V8IsolateImpl::ExitExecutionScope(ExecutionScope* pPreviousExecutionScope)
         // yes; exit stack usage monitoring scope
         if (--m_StackWatchLevel == 0)
         {
-            // exited outermost scope; remove stack address limit
+            // exited outermost scope; restore default stack address limit
             if (m_pStackLimit != nullptr)
             {
-                // V8 has no API for removing a stack address limit
-                m_upIsolate->SetStackLimit(reinterpret_cast<uintptr_t>(s_pMinStackLimit));
+                m_upIsolate->SetStackLimit(m_DefaultStackLimit ? m_DefaultStackLimit : reinterpret_cast<uintptr_t>(s_pMinStackLimit));
                 m_pStackLimit = nullptr;
             }
         }

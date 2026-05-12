@@ -2084,6 +2084,20 @@ namespace Microsoft.ClearScript.Test
         }
 
         [TestMethod, TestCategory("V8ScriptEngine")]
+        public void V8ScriptEngine_MaxRuntimeStackUsage_TypedArray()
+        {
+            using (var runtime = new V8Runtime())
+            {
+                runtime.MaxStackUsage = new UIntPtr(734 * 1024);
+                using (var testEngine = runtime.CreateScriptEngine())
+                {
+                    testEngine.Execute("new Int8Array(65 * 1024 * 1024);");
+                    Assert.AreEqual(Math.PI, testEngine.Evaluate("Math.PI"));
+                }
+            }
+        }
+
+        [TestMethod, TestCategory("V8ScriptEngine")]
         public void V8ScriptEngine_EnableAutoHostVariables()
         {
             const string pre = "123";
